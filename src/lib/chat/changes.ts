@@ -65,10 +65,10 @@ export const ChangeSchema = z.discriminatedUnion('kind', [
 ])
 export type Change = z.infer<typeof ChangeSchema>
 
-// The model fills a flat object (every field present, unused ones null);
-// keep only what this kind uses.
+// The model fills a flat object (every field present, unused ones "" or 0 —
+// the API caps how many fields may be nullable); keep only what this kind uses.
 export function parseProposedChange(input: unknown): Change {
-  const raw = Object.fromEntries(Object.entries((input ?? {}) as Record<string, unknown>).filter(([, v]) => v !== null && v !== ''))
+  const raw = Object.fromEntries(Object.entries((input ?? {}) as Record<string, unknown>).filter(([, v]) => v !== null && v !== '' && v !== 0))
   return ChangeSchema.parse(raw)
 }
 

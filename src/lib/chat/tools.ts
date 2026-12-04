@@ -123,7 +123,7 @@ export const CHAT_TOOLS: Anthropic.Beta.BetaToolUnion[] = [
   },
   {
     name: 'propose_change',
-    description: `Propose ONE change to the CRM. It is NOT done until the user clicks "Do it" on the card shown in the chat, so propose freely when they tell you something worth recording. Fill every field; use null for the ones this kind doesn't use. Kinds:
+    description: `Propose ONE change to the CRM. It is NOT done until the user clicks "Do it" on the card shown in the chat, so propose freely when they tell you something worth recording. Fill every field; use "" (empty text) or 0 for the ones this kind doesn't use. Kinds:
 - set_lender_status: deal_id, lender_id, status (sent|interested|needs_more_info|term_sheet|declined|funded), note = why ("passed on the call, needs a sweep").
 - log_lender_touch: a LinkedIn message/request, call, text or meeting with someone at a lender. lender_id, contact_name, channel, linkedin_status when it's LinkedIn (request_sent|connected|messaged|replied), note = what happened, deal_id if it was about a deal.
 - add_lender_contact: lender_id, contact_name, title, email, phone, linkedin_url, note.
@@ -140,24 +140,24 @@ summary = the button label, short and specific ("Mark Valley Bank as Declined on
       properties: {
         kind: { type: 'string', enum: [...CHANGE_KINDS] },
         summary: { type: 'string' },
-        deal_id: { type: ['string', 'null'] },
-        lender_id: { type: ['string', 'null'] },
-        other_lender_id: { type: ['string', 'null'] },
-        status: { type: ['string', 'null'] },
-        contact_name: { type: ['string', 'null'] },
-        title: { type: ['string', 'null'] },
-        email: { type: ['string', 'null'] },
-        phone: { type: ['string', 'null'] },
-        linkedin_url: { type: ['string', 'null'] },
-        channel: { type: ['string', 'null'] },
-        linkedin_status: { type: ['string', 'null'] },
-        note: { type: ['string', 'null'] },
-        min_loan: { type: ['number', 'null'] },
-        max_loan: { type: ['number', 'null'] },
-        min_ebitda: { type: ['number', 'null'] },
-        lender_name: { type: ['string', 'null'] },
-        lending_type: { type: ['string', 'null'] },
-        website: { type: ['string', 'null'] },
+        deal_id: { type: 'string' },
+        lender_id: { type: 'string' },
+        other_lender_id: { type: 'string' },
+        status: { type: 'string' },
+        contact_name: { type: 'string' },
+        title: { type: 'string' },
+        email: { type: 'string' },
+        phone: { type: 'string' },
+        linkedin_url: { type: 'string' },
+        channel: { type: 'string' },
+        linkedin_status: { type: 'string' },
+        note: { type: 'string' },
+        min_loan: { type: 'number' },
+        max_loan: { type: 'number' },
+        min_ebitda: { type: 'number' },
+        lender_name: { type: 'string' },
+        lending_type: { type: 'string' },
+        website: { type: 'string' },
       },
       required: [
         'kind', 'summary', 'deal_id', 'lender_id', 'other_lender_id', 'status', 'contact_name', 'title', 'email', 'phone', 'linkedin_url',
