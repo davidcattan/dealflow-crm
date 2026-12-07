@@ -2085,6 +2085,11 @@ export async function moveInboxMessageToDeal(
     // Email no longer reachable in Outlook — files stay; move them on the deal page.
   }
 
+  // What the CRM filled in on the wrong deal from those files (description,
+  // website, contact…) goes with them: off the old deal, onto the new one
+  // where that field is still empty. A field someone has changed since is kept.
+  const undone = movedFiles ? await moveAutofill(supabase, oldDealId, dealId, since) : []
+
   // A lender put on "Lenders sent to" only by this thread — our pitch to it
   // or its reply — moves off the wrong deal with it.
   const { data: threadLenders } = await supabase
@@ -2120,10 +2125,76 @@ export async function moveInboxMessageToDeal(
     created ? `New deal "${deal.company_name}" made from this email` : `Moved from ${oldDeal?.company_name ?? 'another deal'} by hand`,
     rows.length > 1 ? `${rows.length - 1} other email${rows.length === 2 ? '' : 's'} in the thread moved too` : null,
     movedFiles ? `${movedFiles} file${movedFiles === 1 ? '' : 's'} moved` : null,
+    undone.length ? `${undone.join(', ')} taken off ${oldDeal?.company_name ?? 'the old deal'}` : null,
   ]
     .filter(Boolean)
     .join(', ')
-  return assignInboxMessageToDeal(supabase, row.id, dealId, how)
+  const result = await assignInboxMessageToDeal(supabase, row.id, dealId, how)
+
+  // Both deals' summary, key facts and next step are rewritten from what each
+  // now holds (a few cents each), so the old one stops talking about this email.
+  await Promise.all([buildKeyFacts(supabase, oldDealId), buildKeyFacts(supabase, dealId)].map((p) => p.catch(() => null)))
+  return result
+}
+
+// Undo what autofill wrote on `fromId` (per its "Filled in from the
+// documents: …" log entry since `since`) and give it to `toId` instead.
+// Returns the fields taken off.
+async function moveAutofill(supabase: SupabaseClient, fromId: string, toId: string, since: string) {
+  const { data: notes } = await supabase
+    .from('deal_updates')
+    .select('id, note')
+    .eq('deal_id', fromId)
+    .eq('source', 'ai')
+    .like('note', 'Filled in from the documents:%')
+    .gte('created_at', since)
+  if (!notes?.length) return []
+  const cols = 'company_name, industry, website, description, contact_name, contact_email, contact_phone'
+  const [{ data: from }, { data: to }] = await Promise.all([
+    supabase.from('deals').select(cols).eq('id', fromId).single(),
+    supabase.from('deals').select(cols).eq('id', toId).single(),
+  ])
+  if (!from || !to) return []
+  const FIELDS: Record<string, keyof typeof from> = {
+    industry: 'industry',
+    website: 'website',
+    phone: 'contact_phone',
+    email: 'contact_email',
+    contact: 'contact_name',
+  }
+  const clear: Record<string, null> = {}
+  const give: Record<string, string> = {}
+  const undone: string[] = []
+  for (const n of notes) {
+    const changes = n.note.replace(/^Filled in from the documents:\s*/, '').replace(/\.$/, '').split('; ')
+    for (const c of changes) {
+      const [label, value] = c.split(' → ').map((s: string) => s.trim())
+      if (label === 'description') {
+        if (!from.description) continue
+        clear.description = null
+        give.description = from.description
+        undone.push('description')
+        continue
+      }
+      const col = FIELDS[label]
+      // Still exactly what autofill wrote — nobody has changed it since.
+      if (!col || !value || String(from[col] ?? '') !== value) continue
+      clear[col] = null
+      if (!to[col] || to[col] === 'Other') give[col] = value
+      undone.push(label)
+    }
+  }
+  if (!undone.length) return []
+  // The new deal keeps its own description if it already had a real one;
+  // the email summary it was made with is replaced by the documents' version.
+  if (give.description && to.description && to.description !== from.description) {
+    const { data: made } = await supabase.from('deals').select('source_message_id').eq('id', toId).single()
+    if (!made?.source_message_id) delete give.description
+  }
+  await supabase.from('deals').update(clear).eq('id', fromId)
+  if (Object.keys(give).length) await supabase.from('deals').update(give).eq('id', toId)
+  await supabase.from('deal_updates').update({ deal_id: toId }).in('id', notes.map((n) => n.id))
+  return [...new Set(undone)]
 }
 
 // Calendar replies ("Accepted: APD call") aren't deal emails.
