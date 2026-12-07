@@ -2085,15 +2085,24 @@ export async function moveInboxMessageToDeal(
     // Email no longer reachable in Outlook — files stay; move them on the deal page.
   }
 
-  // A lender put on "Lenders sent to" only by this thread comes off the wrong deal.
-  if (row.classification === 'lender_reply' && row.lender_id) {
+  // A lender put on "Lenders sent to" only by this thread — our pitch to it
+  // or its reply — moves off the wrong deal with it.
+  const { data: threadLenders } = await supabase
+    .from('inbox_messages')
+    .select('lender_id')
+    .in('id', rows.map((r) => r.id))
+    .not('lender_id', 'is', null)
+  for (const lenderId of new Set((threadLenders ?? []).map((t) => t.lender_id as string))) {
     const { count } = await supabase
       .from('inbox_messages')
       .select('id', { count: 'exact', head: true })
       .eq('deal_id', oldDealId)
-      .eq('lender_id', row.lender_id)
+      .eq('lender_id', lenderId)
       .not('id', 'in', `(${rows.map((r) => r.id).join(',')})`)
-    if (!count) await supabase.from('deal_submissions').delete().eq('deal_id', oldDealId).eq('lender_id', row.lender_id)
+    if (count) continue
+    const { data: there } = await supabase.from('deal_submissions').select('id').eq('deal_id', dealId).eq('lender_id', lenderId).maybeSingle()
+    if (there) await supabase.from('deal_submissions').delete().eq('deal_id', oldDealId).eq('lender_id', lenderId)
+    else await supabase.from('deal_submissions').update({ deal_id: dealId }).eq('deal_id', oldDealId).eq('lender_id', lenderId)
   }
 
   // Now on the right deal: the thread, then the usual filing (lender on
