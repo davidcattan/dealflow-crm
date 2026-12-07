@@ -131,15 +131,39 @@ function findDealsByText(deals: (Deal & { ref: string })[], text: string): (Deal
     if (byHint) return true
     if (INACTIVE.includes(d.status)) return false
     const tokens = nameTokens(d.company_name)
-    if (tokens.length >= 2 ? tokens.every((t) => words.has(t)) : tokens.length === 1 && tokens[0].length >= 7 && words.has(tokens[0])) return true
+    if (tokens.length >= 2) return tokens.every((t) => words.has(t)) || subjectMatch(d.company_name)
+    // One word left after dropping "Partners"/"Capital"/… is often an
+    // everyday word ("Inventory Partners" → "inventory", which any email about
+    // inventory contains), so such a name must appear whole ("Inventory
+    // Partners"). A name that is one word on its own ("Veritone Inc") still
+    // matches by that word.
+    if (tokens.length === 1 && hasDescriptiveFiller(d.company_name)) {
+      const whole = d.company_name.toLowerCase().replace(LEGAL_SUFFIX, ' ').replace(/[^a-z0-9]/g, '')
+      return whole.length >= 8 && lower.replace(/[^a-z0-9]/g, '').includes(whole)
+    }
+    if (tokens.length === 1 && tokens[0].length >= 7 && words.has(tokens[0])) return true
+    return subjectMatch(d.company_name)
+  })
+  return hits
+
+  function subjectMatch(name: string) {
     // Subject only: the deal's first name word, run together or as written.
-    const first = d.company_name.split(/[^A-Za-z0-9]+/).filter(Boolean)[0] ?? ''
+    const first = name.split(/[^A-Za-z0-9]+/).filter(Boolean)[0] ?? ''
     if (first.length >= 7 && subjectCompact.includes(first.toLowerCase())) return true
     if (first.length >= 5 && !NAME_FILLER.has(first.toLowerCase()) && [...subjectWords].some((w) => w.toLowerCase() === first.toLowerCase())) return true
     // An acronym name ("APD (Aircraft Parts Distribution)") in capitals.
     return /^[A-Z0-9]{3,6}$/.test(first) && subjectWords.has(first)
-  })
-  return hits
+  }
+}
+
+// Legal-form words, which don't change what a name means ("Veritone Inc").
+const LEGAL_SUFFIX = /\b(inc|llc|ltd|co|corp|company|the|and|of)\b/g
+// Filler that's part of the business's name ("Inventory Partners").
+function hasDescriptiveFiller(name: string) {
+  return name
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .some((t) => NAME_FILLER.has(t) && !/^(inc|llc|ltd|co|corp|company|the|and|of)$/.test(t))
 }
 type Lender = { id: string; name: string; contact_email: string | null; mandate_notes: string | null; website?: string | null }
 
@@ -1966,6 +1990,131 @@ export async function assignInboxMessageToDeal(
     lenderId: lender?.id ?? null,
   })
   return actions.join(', ')
+}
+
+// An email the CRM filed on the wrong deal, moved by hand (no AI, free) to
+// another deal — or to a new one made from it. What the email put on the
+// wrong deal comes along: its log entries, the files it brought, its thread,
+// and (for a lender reply) the lender on "Lenders sent to". Nothing is
+// deleted, only moved.
+export async function moveInboxMessageToDeal(
+  supabase: SupabaseClient,
+  inboxMessageId: string,
+  target: { dealId: string } | { newDealName: string }
+) {
+  const { data: row } = await supabase
+    .from('inbox_messages')
+    .select('id, graph_message_id, mailbox, classification, subject, summary, lender_id, conversation_id, deal_id, received_at')
+    .eq('id', inboxMessageId)
+    .single()
+  if (!row) throw new Error('Email record not found')
+
+  let dealId: string
+  let created = false
+  if ('newDealName' in target) {
+    const name = target.newDealName.trim()
+    if (!name) throw new Error('Give the new deal a name')
+    const { data: deal, error } = await supabase
+      .from('deals')
+      .insert({ company_name: name, description: row.summary, status: 'new', source_message_id: row.graph_message_id })
+      .select('id')
+      .single()
+    if (error || !deal) throw new Error(`Could not create the deal: ${error?.message ?? 'unknown error'}`)
+    dealId = deal.id
+    created = true
+  } else {
+    dealId = target.dealId
+  }
+  const { data: deal } = await supabase.from('deals').select('id, company_name').eq('id', dealId).single()
+  if (!deal) throw new Error('Deal not found')
+
+  const oldDealId = row.deal_id as string | null
+  if (!oldDealId || oldDealId === dealId) {
+    return assignInboxMessageToDeal(supabase, row.id, dealId, created ? `New deal "${deal.company_name}" made from this email` : undefined)
+  }
+  const { data: oldDeal } = await supabase.from('deals').select('company_name').eq('id', oldDealId).single()
+  const since = new Date(new Date(String(row.received_at ?? Date.now())).getTime() - 60 * 60 * 1000).toISOString()
+
+  // The thread's emails that went to the wrong deal with it.
+  const { data: threadRows } = row.conversation_id
+    ? await supabase.from('inbox_messages').select('id, subject, summary').eq('conversation_id', row.conversation_id).eq('deal_id', oldDealId)
+    : { data: [row] }
+  const rows = threadRows?.length ? threadRows : [row]
+
+  // Their log entries: the note quotes the subject or repeats the summary.
+  const topic = (s: string | null) => String(s ?? '').replace(/^\s*((re|fw|fwd|aw)\s*:\s*)+/i, '').trim()
+  const subjects = [...new Set(rows.map((r) => topic(r.subject)).filter((s) => s.length >= 5))]
+  const summaries = rows.map((r) => String(r.summary ?? '').trim()).filter((s) => s.length >= 20)
+  const { data: notes } = await supabase
+    .from('deal_updates')
+    .select('id, note')
+    .eq('deal_id', oldDealId)
+    .eq('source', 'email')
+    .gte('created_at', since)
+  const noteIds = (notes ?? [])
+    .filter((n) => subjects.some((s) => n.note.includes(`${s}"`)) || summaries.some((s) => n.note.includes(s)))
+    .map((n) => n.id)
+  if (noteIds.length) await supabase.from('deal_updates').update({ deal_id: dealId }).in('id', noteIds)
+
+  // Files it brought: same name and size, saved after the email arrived.
+  let movedFiles = 0
+  try {
+    const connections = await listConnections(supabase)
+    const source =
+      connections.find((c) => row.mailbox && c.account_email.toLowerCase() === String(row.mailbox).toLowerCase()) ?? connections[0]
+    if (source) {
+      const { accessToken } = await getValidAccessToken(supabase, source.id)
+      const files = await getMessageAttachments(accessToken, row.graph_message_id)
+      const names = new Set(files.map((f) => f.name))
+      if (names.size) {
+        const { data: docs } = await supabase
+          .from('documents')
+          .select('id, file_name, file_size')
+          .eq('deal_id', oldDealId)
+          .in('file_name', [...names])
+          .gte('created_at', since)
+        const sizes = new Set(files.map((f) => `${f.name}|${Buffer.from(f.contentBytes, 'base64').byteLength}`))
+        const ids = (docs ?? []).filter((d) => sizes.has(`${d.file_name}|${d.file_size}`)).map((d) => d.id)
+        if (ids.length) {
+          await supabase.from('documents').update({ deal_id: dealId }).in('id', ids)
+          movedFiles = ids.length
+        }
+      }
+    }
+  } catch {
+    // Email no longer reachable in Outlook — files stay; move them on the deal page.
+  }
+
+  // A lender put on "Lenders sent to" only by this thread comes off the wrong deal.
+  if (row.classification === 'lender_reply' && row.lender_id) {
+    const { count } = await supabase
+      .from('inbox_messages')
+      .select('id', { count: 'exact', head: true })
+      .eq('deal_id', oldDealId)
+      .eq('lender_id', row.lender_id)
+      .not('id', 'in', `(${rows.map((r) => r.id).join(',')})`)
+    if (!count) await supabase.from('deal_submissions').delete().eq('deal_id', oldDealId).eq('lender_id', row.lender_id)
+  }
+
+  // Now on the right deal: the thread, then the usual filing (lender on
+  // "Lenders sent to", any files not moved above), with no second log entry.
+  await supabase.from('inbox_messages').update({ deal_id: dealId }).in('id', rows.map((r) => r.id))
+  if (!noteIds.length) {
+    await supabase.from('deal_updates').insert({
+      deal_id: dealId,
+      entry_date: today(),
+      note: `Email: "${row.subject ?? ''}".${row.summary ? ` ${row.summary}` : ''}`,
+      source: 'email',
+    })
+  }
+  const how = [
+    created ? `New deal "${deal.company_name}" made from this email` : `Moved from ${oldDeal?.company_name ?? 'another deal'} by hand`,
+    rows.length > 1 ? `${rows.length - 1} other email${rows.length === 2 ? '' : 's'} in the thread moved too` : null,
+    movedFiles ? `${movedFiles} file${movedFiles === 1 ? '' : 's'} moved` : null,
+  ]
+    .filter(Boolean)
+    .join(', ')
+  return assignInboxMessageToDeal(supabase, row.id, dealId, how)
 }
 
 // Calendar replies ("Accepted: APD call") aren't deal emails.

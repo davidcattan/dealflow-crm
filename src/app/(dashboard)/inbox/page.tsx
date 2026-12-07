@@ -237,6 +237,7 @@ export default async function InboxPage({ searchParams }: { searchParams: Promis
                         <Link href={`/deals/${m.deal_id}`} className="font-medium text-slate-800 underline">
                           {deal?.company_name ?? 'Open deal'} →
                         </Link>
+                        <AssignToDeal messageId={m.id} deals={dealOptions.filter((d) => d.id !== m.deal_id)} move />
                         {(m.classification === 'sent' || m.classification === 'lender_reply') && (
                           <AssignToDeal messageId={m.id} deals={dealOptions.filter((d) => d.id !== m.deal_id)} also />
                         )}
@@ -296,9 +297,12 @@ export default async function InboxPage({ searchParams }: { searchParams: Promis
                             <Link href={`/deals/${m.deal_id}`} className="block truncate text-slate-800 hover:underline">
                               {deal?.company_name ?? 'Open deal'}
                             </Link>
+                            <span className="mt-1 flex flex-wrap gap-x-3">
+                              <AssignToDeal messageId={m.id} deals={dealOptions.filter((d) => d.id !== m.deal_id)} move />
                             {(m.classification === 'sent' || m.classification === 'lender_reply') && (
                               <AssignToDeal messageId={m.id} deals={dealOptions.filter((d) => d.id !== m.deal_id)} also />
                             )}
+                            </span>
                           </>
                         ) : (
                           <>

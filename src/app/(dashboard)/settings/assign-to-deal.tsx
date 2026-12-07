@@ -5,15 +5,19 @@ import { useMemo, useState } from 'react'
 import { readJsonResponse } from '@/lib/fetch-json'
 
 // "Add to deal" for an email the inbox couldn't place (free). With `also`,
-// "+ Another deal" logs an already-filed email on a second deal too.
+// "+ Another deal" logs an already-filed email on a second deal too. With
+// `move`, "Change deal" takes an email off the wrong deal and puts it on the
+// right one. Typing a name that isn't a deal offers to make a new deal.
 export function AssignToDeal({
   messageId,
   deals,
   also = false,
+  move = false,
 }: {
   messageId: string
   deals: { id: string; name: string }[]
   also?: boolean
+  move?: boolean
 }) {
   const router = useRouter()
   const [open, setOpen] = useState(false)
@@ -25,14 +29,16 @@ export function AssignToDeal({
   // Every deal (active first), scrollable; typing just narrows it down.
   const results = useMemo(() => (q ? deals.filter((d) => d.name.toLowerCase().includes(q)) : deals), [q, deals])
 
-  async function assign(dealId: string) {
+  const exact = deals.some((d) => d.name.trim().toLowerCase() === q)
+
+  async function assign(dealId: string | null, newDealName?: string) {
     setBusy(true)
     setError(null)
     try {
       const res = await fetch(`/api/inbox/messages/${messageId}/assign`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ dealId, also }),
+        body: JSON.stringify({ dealId, also, move, newDealName }),
       })
       const parsed = await readJsonResponse(res)
       if (!parsed.ok) throw new Error(parsed.message)
@@ -55,9 +61,15 @@ export function AssignToDeal({
             ? 'text-xs text-slate-500 hover:text-slate-800 hover:underline'
             : 'rounded border border-slate-300 bg-white px-2 py-0.5 text-xs text-slate-700 hover:bg-slate-50'
         }
-        title={also ? 'This email is about another deal too — log it there as well' : undefined}
+        title={
+          also
+            ? 'This email is about another deal too — log it there as well'
+            : move
+              ? 'Filed on the wrong deal — move it (with its notes and files) to the right one'
+              : undefined
+        }
       >
-        {also ? '+ Another deal' : 'Add to deal'}
+        {also ? '+ Another deal' : move ? 'Change deal' : 'Add to deal'}
       </button>
     )
   }
@@ -67,9 +79,19 @@ export function AssignToDeal({
         autoFocus
         value={query}
         onChange={(e) => setQuery(e.target.value)}
-        placeholder="Scroll or type to search…"
+        placeholder={also ? 'Scroll or type to search…' : 'Search, or type a new deal name…'}
         className="w-full rounded border border-slate-300 px-2 py-1 text-xs"
       />
+      {!also && q && !exact && (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => assign(null, query.trim())}
+          className="mt-1 block w-full truncate rounded bg-slate-50 px-2 py-1 text-left text-xs font-medium text-slate-800 hover:bg-slate-100 disabled:opacity-50"
+        >
+          + New deal “{query.trim()}”
+        </button>
+      )}
       <ul className="mt-1 max-h-64 overflow-y-auto overscroll-contain">
         {results.map((d) => (
           <li key={d.id}>
@@ -85,7 +107,7 @@ export function AssignToDeal({
         ))}
       </ul>
       <div className="mt-1 flex items-center justify-between">
-        {busy ? <span className="text-xs text-slate-500">Filing…</span> : <span />}
+        {busy ? <span className="text-xs text-slate-500">{move ? 'Moving…' : 'Filing…'}</span> : <span />}
         <button type="button" onClick={() => setOpen(false)} className="text-xs text-slate-500 hover:underline">
           Cancel
         </button>
