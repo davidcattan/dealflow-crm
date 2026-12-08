@@ -78,6 +78,9 @@ export const EmailClassificationSchema = z.object({
         })
         .nullable()
         .describe('Only when the lender states its general size limits ("$25-100M deal size, $5-25M EBITDA"). Null otherwise.'),
+      about_deal: z
+        .boolean()
+        .describe('True when the lender says anything about the deal itself: interest, a question, a document request, terms, or a pass (including a pass for a general reason like "we only do $10MM+"). False when the email only shares general information that is not about any deal — what it lends on, a new program, a team or coverage change, a market update, an intro or a tear sheet — even when it arrives as a reply in a deal\'s email thread.'),
       handoff_only: z
         .boolean()
         .describe('True when the sender is only passing the deal to someone at a DIFFERENT firm (e.g. "please meet Eddie from Valley Bank, he is interested"). The interest belongs to that other person, not to the sender. False otherwise.'),

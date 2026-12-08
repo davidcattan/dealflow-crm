@@ -1596,8 +1596,14 @@ async function act({
   if (kind === 'lender_reply') {
     const reply = classification.lender_reply
     const lenderId = thread?.lenderId ?? senderLenderId
-    const dealId =
-      thread?.dealId ??
+    // General news from a lender (what it lends on, a coverage change, its
+    // tear sheet) belongs on the lender's page — even when it comes as a
+    // reply in a deal's thread — so it doesn't clutter the deal or move the
+    // lender's status on it. Only when a lender is known to keep it on.
+    const generalOnly = Boolean(reply && reply.about_deal === false && lenderId)
+    const dealId = generalOnly
+      ? null
+      : thread?.dealId ??
       threadDealId ??
       (reply?.deal_ref ? ctx.dealByRef.get(reply.deal_ref)?.id : undefined) ??
       findDealByText(ctx.deals, `${message.subject}\n${message.bodyText}`)?.id ??
