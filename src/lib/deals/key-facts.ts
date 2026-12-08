@@ -50,7 +50,7 @@ const Schema = z.object({
     .string()
     .nullable()
     .describe(
-      'Only when the TEAM (JED: David/Eli — their sent emails, notes or calls) has clearly moved the deal to a different ask or structure than the "Ask" on file — e.g. they told lenders "we are switching to a cash flow term loan + revolver" while the file still says ABL: the new ask in at most 20 words, e.g. "$10-12M cash flow facility: ~$6-7M term loan + ~$4-5M revolver". Null when the ask on file is still current, or when only a lender suggested something the team has not taken up.'
+      'Only when the TEAM (JED: David/Eli — their sent emails, notes or calls) has clearly moved the deal to a different ask or structure than the "Ask" on file — e.g. they told lenders "we are switching to a cash flow term loan + revolver" while the file still says ABL: the new ask in at most 20 words, e.g. "$10-12M cash flow facility: ~$6-7M term loan + ~$4-5M revolver". Null when the ask on file is still current, or when only a lender suggested something the team has not taken up. An email that pitched several deals at once (a note says \"the same email also pitched …\") is about the OTHER deal\u2019s ask too — never take another company\u2019s deal as this deal\u2019s new ask.'
     ),
   recommendation: z
     .object({
@@ -201,7 +201,13 @@ export async function buildKeyFacts(supabase: SupabaseClient, dealId: string): P
   // The team changed the deal's ask/structure (e.g. ABL → cash flow): bring
   // the deal's own fields along, so matching, drafts and summaries stop
   // working from the old ask.
-  const newAsk = res.parsed_output.ask_changed?.trim() || null
+  const proposedAsk = res.parsed_output.ask_changed?.trim() || null
+  // An email that pitched two deals at once can make another deal's ask look
+  // like this one's ("Inventory Partners" → "two Pilot truck stops"). Never
+  // take an ask that names a different deal.
+  const otherDeal = proposedAsk ? await askNamesOtherDeal(supabase, dealId, deal.company_name as string, proposedAsk) : null
+  if (otherDeal) console.warn('Key facts: ignored an ask that names another deal', dealId, otherDeal, proposedAsk)
+  const newAsk = otherDeal ? null : proposedAsk
   const askMoved = Boolean(newAsk && newAsk !== (deal.deal_type ?? '').trim())
   if (askMoved) {
     const newType = res.parsed_output.recommendation?.loan_type ?? null
@@ -236,6 +242,23 @@ export async function buildKeyFacts(supabase: SupabaseClient, dealId: string): P
 // Background catch-up (from the scheduled inbox job): re-read a few active
 // deals whose key facts are missing, out of date, or older than their latest
 // email / note / call / document. A few cents each; spreads out over runs.
+// The other deal an ask names, if any: all the distinctive words of its
+// name ("Arkansas Pilot Truck Stops" → pilot, truck, stops — at least two,
+// or its one long word), none of which are in this deal's own name.
+async function askNamesOtherDeal(supabase: SupabaseClient, dealId: string, ownName: string, ask: string) {
+  const words = (t: string) => t.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 4 && !ASK_FILLER.has(w))
+  const own = new Set(words(ownName))
+  const askWords = new Set(words(ask))
+  const { data } = await supabase.from('deals').select('id, company_name').neq('id', dealId).not('status', 'in', '(dead,closed,old)')
+  for (const d of data ?? []) {
+    const name = words(String(d.company_name ?? '')).filter((w) => !own.has(w))
+    const hits = name.filter((w) => askWords.has(w)).length
+    if ((name.length >= 2 && hits >= 2) || (name.length === 1 && name[0].length >= 6 && hits === 1)) return d.company_name as string
+  }
+  return null
+}
+const ASK_FILLER = new Set(['holdings', 'group', 'capital', 'partners', 'services', 'solutions', 'company', 'enterprises', 'international', 'america', 'loan', 'line', 'credit', 'term', 'acquisition', 'financing', 'facility', 'refinance', 'business', 'with', 'from', 'senior', 'secured'])
+
 export async function refreshStaleKeyFacts(supabase: SupabaseClient, limit = 8) {
   const { data: deals, error } = await supabase
     .from('deals')

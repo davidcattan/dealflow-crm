@@ -5,8 +5,8 @@ import { useMemo, useState } from 'react'
 import { readJsonResponse } from '@/lib/fetch-json'
 
 // "Add to deal" for an email the inbox couldn't place (free). With `also`,
-// "+ Another deal" logs an already-filed email on a second deal too. With
-// `move`, "Change deal" takes an email off the wrong deal and puts it on the
+// "+ Also on…" logs an already-filed email on a second deal too. With
+// `move`, "Move" takes an email off the wrong deal and puts it on the
 // right one. Typing a name that isn't a deal offers to make a new deal.
 export function AssignToDeal({
   messageId,
@@ -56,9 +56,11 @@ export function AssignToDeal({
       <button
         type="button"
         onClick={() => setOpen(true)}
+        // Fixing a filed email is rare: a quiet link. Filing an unfiled one
+        // is the point of the row: a button.
         className={
-          also
-            ? 'text-xs text-slate-500 hover:text-slate-800 hover:underline'
+          also || move
+            ? 'text-xs text-slate-400 hover:text-slate-800 hover:underline'
             : 'rounded border border-slate-300 bg-white px-2 py-0.5 text-xs text-slate-700 hover:bg-slate-50'
         }
         title={
@@ -69,7 +71,7 @@ export function AssignToDeal({
               : undefined
         }
       >
-        {also ? '+ Another deal' : move ? 'Change deal' : 'Add to deal'}
+        {also ? '+ Also on…' : move ? 'Move' : 'Add to deal'}
       </button>
     )
   }

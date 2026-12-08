@@ -270,7 +270,7 @@ export default async function InboxPage({ searchParams }: { searchParams: Promis
                   const deal = Array.isArray(m.deals) ? m.deals[0] : m.deals
                   const where = mailboxLabel(m.mailbox as string | null, m.classification === 'sent')
                   return (
-                    <tr key={m.id} className="align-top">
+                    <tr key={m.id} className="group align-top">
                       <td className="px-3 py-2">
                         <span className={`rounded-full px-2 py-0.5 text-xs ${KIND_STYLES[m.classification] ?? ''}`}>
                           {KIND_LABELS[m.classification] ?? m.classification}
@@ -297,7 +297,8 @@ export default async function InboxPage({ searchParams }: { searchParams: Promis
                             <Link href={`/deals/${m.deal_id}`} className="block truncate text-slate-800 hover:underline">
                               {deal?.company_name ?? 'Open deal'}
                             </Link>
-                            <span className="mt-1 flex flex-wrap gap-x-3">
+                            {/* Shown on hover only: most rows are filed right. */}
+                            <span className="mt-1 flex flex-wrap gap-x-3 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
                               <AssignToDeal messageId={m.id} deals={dealOptions.filter((d) => d.id !== m.deal_id)} move />
                             {(m.classification === 'sent' || m.classification === 'lender_reply') && (
                               <AssignToDeal messageId={m.id} deals={dealOptions.filter((d) => d.id !== m.deal_id)} also />
