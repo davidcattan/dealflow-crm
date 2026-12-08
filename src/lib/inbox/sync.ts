@@ -241,6 +241,10 @@ type Context = {
   contacts: { lender_id: string; email: string | null }[]
   threadByConversation: Map<string, { dealId: string; lenderId: string }>
   dealByConversation: Map<string, string>
+  // Deal threads that drifted into general talk with a lender (the latest
+  // lender email in them was filed as not about a deal): what follows in
+  // them goes on the lender's page, not the deal.
+  generalThreads: Set<string>
   dealByContactEmail: Map<string, string>
   // Outreach prospects (empty until migration 043 is run).
   prospectByEmail: Map<string, Prospect>
@@ -421,6 +425,23 @@ async function loadContext(supabase: SupabaseClient, connectionId?: string | nul
     if (isNotBorrowerEmail(email)) continue
     extraEmails.set(c.deal_id as string, [...(extraEmails.get(c.deal_id as string) ?? []), email])
   }
+  // The latest incoming email of each thread: a lender's general news ends
+  // a thread's tie to its deal.
+  const { data: latestInbound } = await supabase
+    .from('inbox_messages')
+    .select('conversation_id, deal_id, action_taken')
+    .neq('classification', 'sent')
+    .not('conversation_id', 'is', null)
+    .order('received_at', { ascending: false })
+    .limit(3000)
+  const generalThreads = new Set<string>()
+  const seenThreads = new Set<string>()
+  for (const r of latestInbound ?? []) {
+    const c = r.conversation_id as string
+    if (seenThreads.has(c)) continue
+    seenThreads.add(c)
+    if (!r.deal_id && /^Not about a deal/.test(String(r.action_taken ?? ''))) generalThreads.add(c)
+  }
   // Threads whose emails were already filed on a deal (inbound or sent).
   const { data: filedThreads } = await supabase
     .from('inbox_messages')
@@ -489,6 +510,7 @@ async function loadContext(supabase: SupabaseClient, connectionId?: string | nul
       threads.map((t) => [t.outlook_conversation_id as string, { dealId: t.deal_id, lenderId: t.lender_id }])
     ),
     dealByConversation: new Map((filedThreads ?? []).map((t) => [t.conversation_id as string, t.deal_id as string])),
+    generalThreads,
     prospectByEmail,
     prospectsByDomain,
     pitchedSubjectsByDeal,
@@ -604,12 +626,13 @@ async function processMessage(
     const internalDomain = firmDomain(message.from, ctx.accountEmail)
     // Phone and title from the signature (free), whatever the email is about.
     if (!internalDomain) await learnFromSignature(supabase, message).catch(() => undefined)
-    const thread = ctx.threadByConversation.get(message.conversationId) ?? null
+    const general = ctx.generalThreads.has(message.conversationId)
+    const thread = general ? null : (ctx.threadByConversation.get(message.conversationId) ?? null)
     // An email in a thread that's already filed on a deal (e.g. a lender
     // answering the pitch you sent from Outlook, or the borrower replying
     // about a meeting) belongs to that deal even when the subject doesn't
     // name the company.
-    const threadDealId = thread ? null : (ctx.dealByConversation.get(message.conversationId) ?? null)
+    const threadDealId = thread || general ? null : (ctx.dealByConversation.get(message.conversationId) ?? null)
     // A reply from someone we cold-emailed (or a colleague at their company)
     // gets sorted by the cheap model instead of the deal classifier — unless
     // it already turned into a deal, which the normal flow handles.
@@ -1041,9 +1064,13 @@ async function fileSentMessage(supabase: SupabaseClient, ctx: Context, mailbox: 
   // we wrote and attached, not in an older email quoted below it.
   const pitched = findDealsByText(ctx.deals, [m.subject, ownText(m.bodyText), ...fileNames].join('\n'))
   const multiDeal = lenderIds.length > 0 && pitched.length >= 2 && pitched.length <= 3
+  // Our reply in a thread that turned into general talk with a lender
+  // (e.g. the APD NDA thread becoming eCapital's Amazon program) isn't
+  // about the deal either.
+  const general = ctx.generalThreads.has(m.conversationId)
   const dealId =
-    ctx.threadByConversation.get(m.conversationId)?.dealId ??
-    ctx.dealByConversation.get(m.conversationId) ??
+    (general ? undefined : ctx.threadByConversation.get(m.conversationId)?.dealId) ??
+    (general ? undefined : ctx.dealByConversation.get(m.conversationId)) ??
     external.map((r) => ctx.dealByContactEmail.get(r.email)).find(Boolean) ??
     (textDeals.length === 1 ? textDeals[0].id : null) ??
     (multiDeal ? pitched[0].id : null) ??
@@ -1051,7 +1078,7 @@ async function fileSentMessage(supabase: SupabaseClient, ctx: Context, mailbox: 
     // (new subject) to a lender is often a different deal — e.g. a $25M
     // teaser to Live Oak landed on Silver Lining just because Live Oak was
     // on it.
-    (lenderIds.length === 1 && /^\s*(re|aw)\s*:/i.test(m.subject) ? await onlyLiveDealFor(supabase, ctx, lenderIds[0]) : null) ??
+    (!general && lenderIds.length === 1 && /^\s*(re|aw)\s*:/i.test(m.subject) ? await onlyLiveDealFor(supabase, ctx, lenderIds[0]) : null) ??
     null
 
   // Nothing to do with a deal or a lender — e.g. personal mail.
@@ -1617,6 +1644,11 @@ async function act({
     const outcomeLabel = outcome ? OUTCOME_LABELS[outcome] : 'Replied'
     const summaryText = reply?.summary ?? classification.reason
 
+    // The rest of this thread follows: general talk stays off the deal until
+    // the lender writes about the deal again.
+    if (generalOnly) ctx.generalThreads.add(message.conversationId)
+    else if (dealId) ctx.generalThreads.delete(message.conversationId)
+
     if (!dealId) {
       // Not about a deal (an intro, their tear sheet, what they lend on) —
       // still learn what the lender does: its files go on its profile and
@@ -1793,9 +1825,32 @@ async function act({
     }
   }
 
+  // A lender's small talk in a deal's thread that doesn't name the deal
+  // ("anything else in the hopper?", the Amazon program in the old APD NDA
+  // thread) is about the relationship, not the deal: keep it on the
+  // lender's page.
+  const threadDeal = threadDealId ? ctx.deals.find((d) => d.id === threadDealId) : undefined
+  const namesThreadDeal = Boolean(
+    threadDeal && findDealsByText([threadDeal], `${message.subject}\n${ownText(message.bodyText)}`).length
+  )
+  if (threadDealId && !internal && senderLenderId && threadDeal && !namesThreadDeal) {
+    const lender = ctx.lenderById.get(senderLenderId)
+    ctx.generalThreads.add(message.conversationId)
+    return {
+      counter: 'other',
+      record: {
+        classification: 'other',
+        lender_id: senderLenderId,
+        body_text: message.bodyText,
+        summary: classification.reason,
+        action_taken: `Not about a deal — kept on ${lender?.name ?? 'the lender'}'s page`,
+      },
+    }
+  }
+
   // Nothing to act on, but it's part of a deal's thread (a borrower
-  // confirming a meeting, a lender's quick question): keep it on the deal so
-  // its summary and next step see it.
+  // confirming a meeting): keep it on the deal so its summary and next step
+  // see it.
   if (threadDealId && !internal) {
     await supabase.from('deal_updates').insert({
       deal_id: threadDealId,
