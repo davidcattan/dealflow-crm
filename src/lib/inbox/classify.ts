@@ -5,7 +5,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { logUsage } from '@/lib/usage'
 import type { InboxMessage } from '@/lib/outlook/graph'
 import { headAndTail } from '@/lib/outlook/own-text'
-import { EmailClassificationSchema, TriageSchema, type EmailClassification } from './classify-schema'
+import { EmailClassificationSchema, TriageSchema, normalizeClassification, type EmailClassification } from './classify-schema'
 
 // Two-stage reading, agreed with David to keep inbox cost down:
 // a cheap model sorts every email; only ones that might be a deal or a
@@ -187,7 +187,7 @@ export async function classifyEmail(
   await logUsage({ feature: 'inbox-classify', model: INBOX_MODEL, usage: structured.usage, supabase })
 
   if (!structured.parsed_output) throw new Error('Could not classify the email')
-  return structured.parsed_output
+  return normalizeClassification(structured.parsed_output)
 }
 
 // Obvious automated senders never need an AI call.

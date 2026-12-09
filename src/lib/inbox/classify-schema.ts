@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { INDUSTRY_CATEGORIES, LOAN_TYPE_CATEGORIES } from '@/lib/deals/categories'
+import { INDUSTRY_CATEGORIES, LOAN_TYPE_CATEGORIES, type IndustryCategory, type LoanTypeCategory } from '@/lib/deals/categories'
 
 export const LENDER_OUTCOMES = ['interested', 'needs_more_info', 'term_sheet', 'declined', 'other'] as const
 
@@ -50,8 +50,17 @@ export const EmailClassificationSchema = z.object({
         .string()
         .nullable()
         .describe('When sender_role is broker_or_referral: the sender\'s name, firm, email and phone in one line, e.g. "Nathaniel Price, ABC Capital — nprice@abc.com, 555-123-4567". Null when the borrower sent it directly.'),
-      industry: z.enum(INDUSTRY_CATEGORIES).nullable(),
-      loan_type: z.enum(LOAN_TYPE_CATEGORIES).nullable(),
+      // Plain strings, not enums: two long enums made the compiled output
+      // grammar too large for the API (400 "compiled grammar is too large").
+      // classify.ts maps the answer onto the category lists.
+      industry: z
+        .string()
+        .nullable()
+        .describe(`Exactly one of: ${INDUSTRY_CATEGORIES.join(' | ')}. Null if unclear.`),
+      loan_type: z
+        .string()
+        .nullable()
+        .describe(`Exactly one of: ${LOAN_TYPE_CATEGORIES.join(' | ')}. Null if unclear.`),
       ask: z.string().nullable().describe('Short: amount and type of financing requested, if stated.'),
       description: z.string().describe('2-5 sentence plain rundown of the deal as presented in the email. Only facts stated in the email.'),
     })
@@ -111,4 +120,33 @@ export const EmailClassificationSchema = z.object({
     .describe('Things that would otherwise get lost. Empty for most emails.'),
 })
 
-export type EmailClassification = z.infer<typeof EmailClassificationSchema>
+type RawClassification = z.infer<typeof EmailClassificationSchema>
+type RawNewDeal = NonNullable<RawClassification['new_deal']>
+
+export type EmailClassification = Omit<RawClassification, 'new_deal'> & {
+  new_deal:
+    | (Omit<RawNewDeal, 'industry' | 'loan_type'> & {
+        industry: IndustryCategory | null
+        loan_type: LoanTypeCategory | null
+      })
+    | null
+}
+
+function toCategory<T extends string>(list: readonly T[], value: string | null): T | null {
+  if (!value) return null
+  const v = value.trim().toLowerCase()
+  return list.find((c) => c.toLowerCase() === v) ?? list.find((c) => c === 'Other') ?? null
+}
+
+// Snap the model's free-text industry / loan type onto the fixed lists.
+export function normalizeClassification(raw: RawClassification): EmailClassification {
+  if (!raw.new_deal) return { ...raw, new_deal: null }
+  return {
+    ...raw,
+    new_deal: {
+      ...raw.new_deal,
+      industry: toCategory(INDUSTRY_CATEGORIES, raw.new_deal.industry),
+      loan_type: toCategory(LOAN_TYPE_CATEGORIES, raw.new_deal.loan_type),
+    },
+  }
+}
