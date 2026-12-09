@@ -50,7 +50,7 @@ const Schema = z.object({
     .string()
     .nullable()
     .describe(
-      'Only when the TEAM (JED: David/Eli — their sent emails, notes or calls) has clearly moved the deal to a different ask or structure than the "Ask" on file — e.g. they told lenders "we are switching to a cash flow term loan + revolver" while the file still says ABL: the new ask in at most 20 words, e.g. "$10-12M cash flow facility: ~$6-7M term loan + ~$4-5M revolver". Null when the ask on file is still current, or when only a lender suggested something the team has not taken up. An email that pitched several deals at once (a note says \"the same email also pitched …\") is about the OTHER deal\u2019s ask too — never take another company\u2019s deal as this deal\u2019s new ask.'
+      'Only when the TEAM (JED: David/Eli — their sent emails, notes or calls) has clearly moved the deal to a different ask or structure than the "Ask" on file — e.g. they told lenders "we are switching to a cash flow term loan + revolver" while the file still says ABL: the new ask in at most 20 words, e.g. "$10-12M cash flow facility: ~$6-7M term loan + ~$4-5M revolver". Null when the ask on file is still current, or when only a lender suggested something the team has not taken up. Go by the NEWEST terms: a later or signed term sheet replaces an earlier one, so never move the ask back to the amount or terms of an older term sheet, email or note that a later one superseded. An email that pitched several deals at once (a note says \"the same email also pitched …\") is about the OTHER deal\u2019s ask too — never take another company\u2019s deal as this deal\u2019s new ask.'
     ),
   recommendation: z
     .object({
