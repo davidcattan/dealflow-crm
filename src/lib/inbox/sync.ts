@@ -1627,7 +1627,12 @@ async function act({
     // tear sheet) belongs on the lender's page — even when it comes as a
     // reply in a deal's thread — so it doesn't clutter the deal or move the
     // lender's status on it. Only when a lender is known to keep it on.
-    const generalOnly = Boolean(reply && reply.about_deal === false && lenderId)
+    // Read from fields the model already fills (deal_ref null + outcome
+    // other + what it finances in mandate_notes / size_limits) — a separate
+    // yes/no field pushed the output schema over the API's grammar limit.
+    const generalOnly = Boolean(
+      reply && lenderId && !reply.deal_ref && reply.outcome === 'other' && (reply.mandate_notes || reply.size_limits)
+    )
     const dealId = generalOnly
       ? null
       : thread?.dealId ??
