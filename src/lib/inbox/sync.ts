@@ -12,7 +12,10 @@ import {
   getInboxStatus,
   getMessageAttachments,
   getAttachmentNames,
+  listJunkMessagesSince,
+  moveMessageToInbox,
   type InboxMessage,
+  type JunkMessage,
 } from '@/lib/outlook/graph'
 import { classifyEmail, isAutomatedSender } from './classify'
 import { OUTCOME_LABELS, type EmailClassification } from './classify-schema'
@@ -968,11 +971,171 @@ async function syncMailbox(
     connection.last_synced_at = message.receivedDateTime
   }
 
+  // Real replies Outlook put in Junk (free unless one is found).
+  try {
+    await syncJunkMailbox(supabase, ctx, connection, summary, seen)
+  } catch (err) {
+    if (isBillingError(err)) throw err
+    console.error('Junk-folder check failed', connection.account_email, err)
+  }
+
   // Then the Sent folder (free — no AI).
   try {
     await syncSentMailbox(supabase, ctx, connection, maxMessages, summary)
   } catch (err) {
     console.error('Sent-folder sync failed', connection.account_email, err)
+  }
+}
+
+// How far back the Junk folder is checked each run. Junk is re-read every
+// time (it's only metadata), so a sender who becomes known later — a
+// prospect imported, an Instantly reply alert — is still caught.
+const JUNK_LOOKBACK_DAYS = 14
+
+// Addresses Instantly flagged as replies ("x@co.com may have sent a positive
+// reply"). Campaign leads aren't all in the CRM, so this is how a reply to
+// an Instantly campaign is recognized.
+async function instantlyAlertedLeads(supabase: SupabaseClient, sinceIso: string) {
+  const { data } = await supabase
+    .from('inbox_messages')
+    .select('subject, summary')
+    .ilike('from_email', '%instantly.ai')
+    .gte('received_at', sinceIso)
+    .limit(500)
+  const leads = new Set<string>()
+  for (const r of data ?? []) {
+    for (const m of `${r.subject ?? ''} ${r.summary ?? ''}`.matchAll(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g)) {
+      const e = m[0].toLowerCase()
+      if (!e.endsWith('instantly.ai')) leads.add(e)
+    }
+  }
+  return leads
+}
+
+type JunkMatch = { strong: boolean; why: string }
+
+// Why a Junk email looks like a real reply, or null. Strong = the exact
+// person is known (moved to the Inbox and filed). Weak = only their company
+// or the wording points to us (flagged for a look, never moved — phishing
+// often fakes a known company).
+function junkMatch(ctx: Context, m: JunkMessage, alerted: Set<string>): JunkMatch | null {
+  const from = m.from
+  if (!from || from === ctx.accountEmail || isAutomatedSender(from)) return null
+  const prospect = ctx.prospectByEmail.get(from)
+  if (prospect) return { strong: true, why: `prospect at ${prospect.company_display || prospect.company}` }
+  if (alerted.has(from)) return { strong: true, why: 'Instantly flagged this as a reply to a campaign' }
+  const lenderId = ctx.lenderByEmail.get(from)
+  if (lenderId) return { strong: true, why: `contact at ${ctx.lenderById.get(lenderId)?.name ?? 'a lender'}` }
+  const dealId = ctx.dealByContactEmail.get(from)
+  if (dealId) return { strong: true, why: `contact on deal ${ctx.dealById.get(dealId)?.company_name ?? ''}`.trim() }
+  if (m.conversationId && (ctx.dealByConversation.has(m.conversationId) || ctx.threadByConversation.has(m.conversationId)))
+    return { strong: true, why: 'reply in a thread already filed in the CRM' }
+
+  const domain = companyDomain(from)
+  if (domain) {
+    const atCompany = ctx.prospectsByDomain.get(domain)?.[0]
+    if (atCompany) return { strong: false, why: `same company as prospect ${atCompany.company_display || atCompany.company}` }
+    const lenders = lendersAtDomain(ctx, domain)
+    if (lenders.length) return { strong: false, why: `same firm as lender ${ctx.lenderById.get(lenders[0])?.name ?? ''}`.trim() }
+  }
+  // A reply ("Re:") that mentions the firm or an outreach address.
+  if (/^\s*re\s*:/i.test(m.subject) && /jed[\s-]?capital|jedcapital-group\.com|jedcapitalgrp\.com/i.test(`${m.subject} ${m.bodyPreview}`))
+    return { strong: false, why: 'a reply that mentions JED' }
+  return null
+}
+
+// Checks the mailbox's Junk folder for replies Outlook misfiled. A known
+// sender's email is moved back to the Inbox and filed like any other email
+// (same AI cost as an inbox email); a likely-but-unsure one goes on the To
+// do list. Spam costs nothing — it's matched on metadata only.
+async function syncJunkMailbox(
+  supabase: SupabaseClient,
+  ctx: Context,
+  connection: { id: string; account_email: string },
+  summary: SyncSummary,
+  seen: Set<string>
+) {
+  const since = new Date(Date.now() - JUNK_LOOKBACK_DAYS * 24 * 60 * 60 * 1000).toISOString()
+  const junk = await listJunkMessagesSince(ctx.accessToken, since)
+  if (junk.length === 0) return
+  const alerted = await instantlyAlertedLeads(supabase, since)
+  const candidates = junk
+    .filter((m) => !seen.has(m.id) && !(m.internetMessageId && seen.has(m.internetMessageId)))
+    .map((m) => ({ m, match: junkMatch(ctx, m, alerted) }))
+    .filter((c): c is { m: JunkMessage; match: JunkMatch } => Boolean(c.match))
+  if (candidates.length === 0) return
+
+  const keys = candidates.map(({ m }) => `junk:${m.internetMessageId ?? m.id}`)
+  // Already handled: flagged before, or the same email already filed (e.g.
+  // it also reached a teammate's inbox).
+  const internetIds = candidates.map(({ m }) => m.internetMessageId).filter((x): x is string => Boolean(x))
+  const [{ data: flagged }, { data: byGraphId }, { data: byInternetId }] = await Promise.all([
+    supabase.from('email_findings').select('dedupe_key').in('dedupe_key', keys),
+    supabase.from('inbox_messages').select('graph_message_id').in('graph_message_id', candidates.map(({ m }) => m.id)),
+    supabase.from('inbox_messages').select('internet_message_id').in('internet_message_id', internetIds.concat('none')),
+  ])
+  const done = new Set([
+    ...(flagged ?? []).map((r) => r.dedupe_key as string),
+    ...(byGraphId ?? []).map((r) => r.graph_message_id as string),
+    ...(byInternetId ?? []).map((r) => `junk:${r.internet_message_id as string}`),
+  ])
+
+  for (const { m, match } of candidates) {
+    const key = `junk:${m.internetMessageId ?? m.id}`
+    if (done.has(key) || done.has(m.id)) continue
+    const sender = m.fromName ? `${m.fromName} (${m.from})` : m.from
+
+    if (!match.strong) {
+      await supabase.from('email_findings').upsert(
+        {
+          kind: 'follow_up',
+          title: `Possible reply in your Junk folder: ${sender}`,
+          detail: `Outlook put this in Junk. Why it may be real: ${match.why}. If it is, mark it "Not junk" in Outlook. ${m.bodyPreview.slice(0, 200)}`,
+          source_from: m.from,
+          source_subject: m.subject,
+          graph_message_id: m.id,
+          dedupe_key: key,
+        },
+        { onConflict: 'dedupe_key', ignoreDuplicates: true }
+      )
+      continue
+    }
+
+    // Known sender: back to the Inbox, then filed like any inbox email.
+    let id = m.id
+    let moved = true
+    try {
+      id = await moveMessageToInbox(ctx.accessToken, m.id)
+    } catch (err) {
+      moved = false
+      console.error('Could not move Junk email to Inbox', m.id, err)
+    }
+    const message = await getInboxMessage(ctx.accessToken, id)
+    const outcome = await processMessage(supabase, ctx, message)
+    const where = moved ? 'Found in Junk and moved to the Inbox' : 'Found in Junk (could not move it — still in Junk)'
+    const record = {
+      ...outcome.record,
+      action_taken: [where, outcome.record.action_taken].filter(Boolean).join(' — '),
+    }
+    await supabase.from('inbox_messages').insert({ ...baseRecord(message, connection.account_email), ...record })
+    await notifyOutcome(supabase, ctx, message, record, connection.account_email)
+    await supabase.from('email_findings').upsert(
+      {
+        kind: 'follow_up',
+        title: `Reply was in your Junk folder: ${sender}`,
+        detail: `${where} (${match.why}). ${moved ? 'Add the sender to Safe Senders so it doesn’t happen again. ' : ''}${String(outcome.record.summary ?? m.bodyPreview).slice(0, 300)}`,
+        deal_id: (outcome.record.deal_id as string | undefined) ?? null,
+        source_from: m.from,
+        source_subject: m.subject,
+        graph_message_id: id,
+        dedupe_key: key,
+      },
+      { onConflict: 'dedupe_key', ignoreDuplicates: true }
+    )
+    seen.add(id)
+    if (message.internetMessageId) seen.add(message.internetMessageId)
+    summary[outcome.counter]++
+    summary.processed++
   }
 }
 

@@ -285,6 +285,52 @@ export async function getInboxMessage(accessToken: string, messageId: string): P
   return toInboxMessage(json)
 }
 
+export type JunkMessage = {
+  id: string
+  internetMessageId: string | null
+  conversationId: string
+  subject: string
+  from: string
+  fromName: string
+  receivedDateTime: string
+  bodyPreview: string
+}
+
+// Junk Email folder, newest first, received after `sinceIso`. Metadata and
+// the short preview only (no bodies) — Junk is mostly spam, so this stays
+// cheap; the full message is read only for one that matters.
+export async function listJunkMessagesSince(accessToken: string, sinceIso: string, top = 100): Promise<JunkMessage[]> {
+  const filter = `$filter=${encodeURIComponent(`receivedDateTime gt ${sinceIso}`)}`
+  const select = '$select=id,internetMessageId,conversationId,subject,from,receivedDateTime,bodyPreview'
+  const json = await graphFetch(
+    `/me/mailFolders/junkemail/messages?${filter}&${select}&$orderby=receivedDateTime desc&$top=${top}`,
+    accessToken
+  )
+  return (json.value as Array<Record<string, unknown>>).map((m) => {
+    const from = m.from as { emailAddress?: { address?: string; name?: string } } | undefined
+    return {
+      id: m.id as string,
+      internetMessageId: (m.internetMessageId as string | undefined) ?? null,
+      conversationId: m.conversationId as string,
+      subject: (m.subject as string) ?? '',
+      from: (from?.emailAddress?.address ?? '').toLowerCase(),
+      fromName: from?.emailAddress?.name ?? '',
+      receivedDateTime: m.receivedDateTime as string,
+      bodyPreview: (m.bodyPreview as string) ?? '',
+    }
+  })
+}
+
+// Moves a message to the Inbox. Outlook gives the moved copy a new id,
+// which is returned.
+export async function moveMessageToInbox(accessToken: string, messageId: string): Promise<string> {
+  const json = await graphFetch(`/me/messages/${messageId}/move`, accessToken, {
+    method: 'POST',
+    body: JSON.stringify({ destinationId: 'inbox' }),
+  })
+  return json.id as string
+}
+
 export type InboxStatus = {
   newest: { receivedDateTime: string; subject: string; from: string } | null
   // Emails received after `sinceIso` — i.e. not read by the CRM yet.
