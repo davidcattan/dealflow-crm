@@ -50,7 +50,7 @@ const Schema = z.object({
     .string()
     .nullable()
     .describe(
-      'Only when the TEAM (JED: David/Eli — their sent emails, notes or calls) has clearly moved the deal to a different ask or structure than the "Ask" on file — e.g. they told lenders "we are switching to a cash flow term loan + revolver" while the file still says ABL: the new ask in at most 20 words, e.g. "$10-12M cash flow facility: ~$6-7M term loan + ~$4-5M revolver". Null when the ask on file is still current, or when only a lender suggested something the team has not taken up. Go by the NEWEST terms: a later or signed term sheet replaces an earlier one, so never move the ask back to the amount or terms of an older term sheet, email or note that a later one superseded. An email that pitched several deals at once (a note says \"the same email also pitched …\") is about the OTHER deal\u2019s ask too — never take another company\u2019s deal as this deal\u2019s new ask.'
+      'Only when the TEAM (JED: David/Eli — their sent emails, notes or calls) has clearly moved the deal to a different ask or structure than the "Ask" on file — e.g. they told lenders "we are switching to a cash flow term loan + revolver" while the file still says ABL: the new ask in at most 20 words: the amount and structure the team actually wrote, never an amount you worked out yourself. Null when the team has not stated an amount or structure, when the ask on file is still current, or when only a lender suggested something the team has not taken up. Go by the NEWEST terms: a later or signed term sheet replaces an earlier one, so never move the ask back to the amount or terms of an older term sheet, email or note that a later one superseded. An email that pitched several deals at once (a note says \"the same email also pitched …\") is about the OTHER deal\u2019s ask too — never take another company\u2019s deal as this deal\u2019s new ask.'
     ),
   recommendation: z
     .object({
@@ -198,35 +198,33 @@ export async function buildKeyFacts(supabase: SupabaseClient, dealId: string): P
   await logUsage({ feature: 'key-facts', model: MODEL, dealId, usage: res.usage, supabase })
   if (!res.parsed_output) throw new Error('Could not read the key facts')
 
-  // The team changed the deal's ask/structure (e.g. ABL → cash flow): bring
-  // the deal's own fields along, so matching, drafts and summaries stop
-  // working from the old ask.
+  // The AI never changes the deal's ask or loan type itself: it got them
+  // wrong too often (1262 Lafayette moved back to an old term sheet; B. Walter
+  // got a "$10-12M" ask copied from an example, Dec 9). When it thinks the ask
+  // moved, it only leaves a suggestion on the deal for the team to apply.
   const proposedAsk = res.parsed_output.ask_changed?.trim() || null
   // An email that pitched two deals at once can make another deal's ask look
   // like this one's ("Inventory Partners" → "two Pilot truck stops"). Never
   // take an ask that names a different deal.
   const otherDeal = proposedAsk ? await askNamesOtherDeal(supabase, dealId, deal.company_name as string, proposedAsk) : null
   if (otherDeal) console.warn('Key facts: ignored an ask that names another deal', dealId, otherDeal, proposedAsk)
-  const newAsk = otherDeal ? null : proposedAsk
-  const askMoved = Boolean(newAsk && newAsk !== (deal.deal_type ?? '').trim())
-  if (askMoved) {
-    const newType = res.parsed_output.recommendation?.loan_type ?? null
-    await supabase
-      .from('deals')
-      .update({ deal_type: newAsk, ...(newType ? { loan_type: newType } : {}) })
-      .eq('id', dealId)
-    await supabase.from('deal_updates').insert({
-      deal_id: dealId,
-      entry_date: readAt.slice(0, 10),
-      note: `Ask updated from the team's emails/notes: "${deal.deal_type ?? '—'}" → "${newAsk}"${newType && newType !== deal.loan_type ? `; loan type ${deal.loan_type ?? '—'} → ${newType}` : ''}. Re-run matching for the new structure.`,
-      source: 'ai',
-    })
+  // An "Ask" fact the team pinned by hand is the ask: the AI never overrides
+  // it (B. Walter, Dec 9: the AI wrote a made-up "$10-12M" ask). Unpin it to
+  // let the AI update the ask again.
+  const askPinned = ((deal.key_facts as KeyFacts | null)?.facts ?? []).some((f) => f.pinned && /^ask\b/i.test(f.label))
+  const newAsk = otherDeal || askPinned ? null : proposedAsk
+  if (newAsk && newAsk !== (deal.deal_type ?? '').trim()) {
+    const note = `Suggestion only, not applied: the ask may have changed to "${newAsk}" (on file: "${deal.deal_type ?? '—'}"). If that's right, edit the ask on the deal.`
+    // Say it once, not on every refresh.
+    const { data: said } = await supabase.from('deal_updates').select('id').eq('deal_id', dealId).eq('note', note).limit(1)
+    if (!said?.length) {
+      await supabase.from('deal_updates').insert({ deal_id: dealId, entry_date: readAt.slice(0, 10), note, source: 'ai' })
+    }
   }
 
-  // Keep anything edited by hand; it wins over the AI's version — except a
-  // hand-entered ask the team has since moved on from.
+  // Keep anything edited by hand; it wins over the AI's version.
   const old = (deal.key_facts as KeyFacts | null)?.facts ?? []
-  const pinned = old.filter((f) => f.pinned && !(askMoved && /^ask\b/i.test(f.label)))
+  const pinned = old.filter((f) => f.pinned)
   const pinnedLabels = new Set(pinned.map((f) => f.label.toLowerCase()))
   const ai = res.parsed_output.facts.map(({ ref, page, ...f }) => {
     const base = refs.get(ref.trim().replace(/^\[|\]$/g, '').toUpperCase())
