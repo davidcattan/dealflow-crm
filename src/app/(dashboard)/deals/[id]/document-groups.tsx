@@ -15,13 +15,16 @@ export type GroupedDoc = {
   storage_path: string
   url: string | null
   size: string
+  // Exact size in bytes: "16 KB" alone can't tell two versions apart.
+  bytes?: number | null
   uploaded_at: string
   triage: DocTriage | null
   // What the AI underwriting says the file is, from its contents.
   what?: string | null
   category: string
   lender: { id: string; name: string } | null
-  // Same name and size as an earlier upload.
+  // The same file (same name, exact same size) was uploaded again later;
+  // the newest copy is the one kept, so this one is safe to delete.
   duplicate?: boolean
   // An updated version of this file is on the deal.
   replaced?: boolean
@@ -33,6 +36,12 @@ type SelectHandlers = {
   selected: boolean
   onPointerDown: (e: React.PointerEvent) => void
   onPointerEnter: () => void
+}
+
+// "12/10/2026, 6:41 PM": the time too, so same-day copies can be told apart.
+function uploadedLabel(iso: string) {
+  const d = new Date(iso)
+  return `${d.toLocaleDateString()}, ${d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`
 }
 
 // "New folder…" in a Move menu: ask for a name.
@@ -92,7 +101,7 @@ function DocRow({
         )}
         <p className="truncate text-xs text-slate-400">
           {doc.duplicate && (
-            <span className="mr-1.5 rounded bg-amber-100 px-1.5 py-0.5 font-medium text-amber-800" title="Same file as another upload — safe to delete">
+            <span className="mr-1.5 rounded bg-amber-100 px-1.5 py-0.5 font-medium text-amber-800" title="A newer copy of this exact file is on the deal — safe to delete">
               Duplicate
             </span>
           )}
@@ -102,7 +111,7 @@ function DocRow({
             </span>
           )}
           {doc.lender && <span className="mr-1.5 rounded bg-violet-50 px-1.5 py-0.5 font-medium text-violet-700">{doc.lender.name}</span>}
-          {[doc.size, new Date(doc.uploaded_at).toLocaleDateString()].filter(Boolean).join(' · ')}
+          {[doc.size, uploadedLabel(doc.uploaded_at)].filter(Boolean).join(' · ')}
           {(doc.what || doc.triage) && <span className="max-sm:hidden"> · {doc.what || doc.triage?.doc_type}</span>}
         </p>
         {error && <p className="text-xs text-red-600">{error}</p>}
@@ -221,12 +230,15 @@ export function DocumentGroups({
   lenders: { id: string; name: string }[]
   deals: DealChoice[]
 }) {
-  // Later copies of the same file (same name and size) are marked.
+  // Copies of the same file (same name, exact same bytes): the newest stays
+  // unmarked and the older copies are marked, so the one at the top of the
+  // list is always the one to keep. Same name but a different size is a
+  // different version, never a duplicate.
   const seenFiles = new Set<string>()
-  const oldestFirst = [...rawDocs].sort((a, b) => a.uploaded_at.localeCompare(b.uploaded_at))
+  const newestFirst = [...rawDocs].sort((a, b) => b.uploaded_at.localeCompare(a.uploaded_at))
   const dupIds = new Set<string>()
-  for (const d of oldestFirst) {
-    const key = `${d.file_name.trim().toLowerCase()}|${d.size}`
+  for (const d of newestFirst) {
+    const key = `${d.file_name.trim().toLowerCase()}|${d.bytes ?? d.size}`
     if (seenFiles.has(key)) dupIds.add(d.id)
     seenFiles.add(key)
   }

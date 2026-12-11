@@ -643,6 +643,7 @@ export default async function DealDetailPage({
                 storage_path: doc.storage_path,
                 url: doc.url,
                 size: formatBytes(doc.file_size),
+                bytes: doc.file_size ?? null,
                 uploaded_at: doc.uploaded_at,
                 triage: doc.triage,
                 what: ai?.what ?? null,
